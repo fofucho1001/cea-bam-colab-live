@@ -118,18 +118,21 @@ docker compose cp data.csv app:/tmp/data.csv
 docker compose exec app python scripts/ingest.py measurements /tmp/data.csv --on-conflict skip --actor alice
 ```
 
-Two-column CV files (potential in V, current in A, in the order measured) get a new `data_file_id` and
-their `point_index` automatically:
+**CV data goes in two steps**, because `cv_points.data_file_id` is a foreign key to
+`measurements.data_file_id`:
+
+1. Create the measurement. Leave `data_file_id` empty; the database assigns it. (Typing your own number
+   does not advance the database's counter and can make a later insert fail as a duplicate.)
+2. Upload the two-column file (potential in V, current in A, in the order measured) to that `data_file_id`.
+   `point_index` is filled in automatically:
 
 ```bash
 docker compose cp run1.csv app:/tmp/run1.csv
 ```
 
 ```bash
-docker compose exec app python scripts/ingest_cv.py /tmp/run1.csv --actor alice
+docker compose exec app python scripts/ingest_cv.py 3 /tmp/run1.csv --actor alice
 ```
-
-Use the printed `data_file_id` when you create the measurement in the `measurements` table.
 
 From your own code, use `lib.ingest.insert_dataframe(make_engine("writer"), "table", df, actor=..., method="script")`.
 
@@ -141,15 +144,16 @@ audited code. `client/portal_client.py` needs only Python's standard library:
 
 ```bash
 export PORTAL_URL=https://<domain>  PORTAL_USER=alice    # the password is asked for
-python client/portal_client.py cv data/*.csv                 # two-column (V, A) files, new data_file_id each
-python client/portal_client.py table samples samples.csv --on-conflict skip
+python client/portal_client.py table measurements measurements.csv   # prints the new IDs
+python client/portal_client.py cv 3 run1.csv                         # (V, A) file of data_file_id 3
 ```
 
 ```python
 from portal_client import Portal
 portal = Portal("https://<domain>", user="alice", password="...")
-print(portal.upload_cv_file("run1.csv"))                     # {"data_file_id": 7, "n_points": 1200, ...}
-portal.insert_rows("samples", df)                            # DataFrame, list of dicts or CSV/JSON path
+r = portal.insert_rows("measurements", df)                   # DataFrame, list of dicts or CSV/JSON path
+print(r["ids"])                                              # [{"measurement_id": 3, "data_file_id": 3}]
+portal.upload_cv_file("run1.csv", r["ids"][0]["data_file_id"])
 ```
 
 * **Password mode:** the API accepts the same usernames and passwords as `ADMIN_USERS`.
@@ -157,8 +161,9 @@ portal.insert_rows("samples", df)                            # DataFrame, list o
   and applies `ADMIN_EMAILS` / `ADMIN_ENTITLEMENTS`; rights are re-checked at least once a minute.
 * **Protection:** HTTPS only (the client refuses plain `http://` except for localhost), 5 failed logins per
   address and 15 minutes, uploads limited to `API_MAX_MB` (default 50), and every call is logged with method `api`.
-* **Endpoints:** `POST /api/cv-files?filename=run1.csv` (file as body), `POST /api/tables/<table>?on_conflict=skip`
-  (CSV or JSON list as body), `GET /api/health`.
+* **Endpoints:** `POST /api/cv-files?data_file_id=3&filename=run1.csv` (file as body),
+  `POST /api/tables/<table>?on_conflict=skip` (CSV or JSON list as body; answers with the new IDs),
+  `GET /api/health`.
 
 ## Operations
 

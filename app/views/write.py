@@ -9,7 +9,8 @@ import sqlalchemy as sa
 import streamlit as st
 
 from lib.auth import require_admin
-from lib.cv_upload import insert_cv_file, name_was_uploaded, parse_cv_file
+from lib.cv_upload import (data_files_without_points, insert_cv_file, name_was_uploaded,
+                           parse_cv_file)
 from lib.db import column_kind, has_default, is_required, list_relations, make_engine, reflect
 from lib.ingest import ValidationError, insert_dataframe, read_csv_bytes, validate
 
@@ -61,8 +62,9 @@ def do_insert(name, df, method, on_conflict):
 
 
 def cv_file_upload():
-    st.write("Upload one file with two columns, **potential (V)** and **current (A)**, in the "
-             "order measured. `data_file_id` and `point_index` are filled in automatically.")
+    st.write("First create the measurement (table `measurements`, leave `data_file_id` empty). "
+             "Then upload its file with two columns, **potential (V)** and **current (A)**, in "
+             "the order measured. `point_index` is filled in automatically.")
     f = st.file_uploader("CV file", type=["csv", "txt", "dat", "tsv"], key="cv_file")
     if not f:
         return
@@ -88,15 +90,30 @@ def cv_file_upload():
         st.warning(f"A file named `{f.name}` was uploaded before. "
                    "Check that you are not uploading it twice.")
 
-    if st.button("Insert CV file", type="primary"):
+    waiting = {m["data_file_id"]: m for m in data_files_without_points(engine())}
+    if not waiting:
+        st.info("Every measurement already has its points. Create the measurement first.")
+        return
+
+    def describe(i):
+        m = waiting[i]
+        return (f"data_file_id {i} — measurement {m['measurement_id']}, {m['sample_name']}, "
+                f"{m['experiment_date']}, {m['scan_rate_mv_s']:g} mV/s")
+
+    file_id = st.selectbox("Measurement this file belongs to", list(waiting), index=None,
+                           format_func=describe, key="cv_target")
+
+    if st.button("Insert CV file", type="primary", disabled=file_id is None):
         try:
-            file_id = insert_cv_file(engine(), points, actor=actor, filename=f.name)
+            insert_cv_file(engine(), points, data_file_id=file_id, actor=actor, filename=f.name)
+        except ValidationError as e:
+            st.error(f"Nothing was inserted:\n\n{e}")
         except sa.exc.DBAPIError as e:
             st.error(f"The database rejected the data; nothing was inserted.\n\n`{e.orig}`")
         else:
             st.cache_data.clear()
-            done[f.file_id] = (f"Inserted {len(points):,} points from `{f.name}` as "
-                               f"**data_file_id {file_id}**. Use this ID in `measurements`.")
+            done[f.file_id] = (f"Inserted {len(points):,} points from `{f.name}` into "
+                               f"**data_file_id {file_id}**.")
             st.rerun()
 
 
@@ -152,24 +169,24 @@ docker compose cp mydata.csv app:/tmp/mydata.csv
 docker compose exec app python scripts/ingest.py {name} /tmp/mydata.csv --actor "$USER"
 ```
 
-**Two-column CV files (V, A)** get their `data_file_id` and `point_index` automatically:
+**Two-column CV files (V, A)** are added to an existing measurement, given by its `data_file_id`:
 ```bash
 docker compose cp run1.csv app:/tmp/run1.csv
-docker compose exec app python scripts/ingest_cv.py /tmp/run1.csv --actor "$USER"
+docker compose exec app python scripts/ingest_cv.py 3 /tmp/run1.csv --actor "$USER"
 ```
 
 **From your own computer**, over HTTPS with the same administrator login, using `client/portal_client.py`
 from the project (standard library only; the database is never opened to the internet):
 ```bash
 export PORTAL_URL=https://<domain>  PORTAL_USER=alice     # you are asked for the password
-python client/portal_client.py cv data/*.csv                 # two-column (V, A) files
-python client/portal_client.py table {name} rows.csv         # rows of a table
+python client/portal_client.py table {name} rows.csv         # rows of a table; prints new IDs
+python client/portal_client.py cv 3 run1.csv                 # (V, A) file of data_file_id 3
 ```
 ```python
 from portal_client import Portal
 portal = Portal("https://<domain>", user="alice", password="...")
-portal.upload_cv_file("run1.csv")                            # -> {{"data_file_id": 7, ...}}
-portal.insert_rows("{name}", df, on_conflict="skip")         # a DataFrame, list of dicts or CSV path
+r = portal.insert_rows("measurements", df)                   # a DataFrame, list of dicts or CSV path
+portal.upload_cv_file("run1.csv", r["ids"][0]["data_file_id"])
 ```
 
 **On the VM, from Python code** (`docker compose exec app python`):

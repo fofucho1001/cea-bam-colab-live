@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import json
-from collections import defaultdict
+from itertools import groupby
 from typing import Literal
 
 import pandas as pd
@@ -67,31 +67,45 @@ def _records(table: sa.Table, df: pd.DataFrame) -> list[dict]:
 
 
 def insert_dataframe(engine: Engine, table_name: str, df: pd.DataFrame, *, actor: str,
-                     method: str, on_conflict: OnConflict = "error") -> int:
-    """Insert all rows in ONE transaction (all or nothing). Returns rows inserted."""
+                     method: str, on_conflict: OnConflict = "error",
+                     new_ids: list[dict] | None = None) -> int:
+    """Insert all rows in ONE transaction (all or nothing). Returns rows inserted.
+
+    Pass a list as new_ids to receive, per inserted row and in submission order, the
+    values of the table's identity columns (e.g. measurement_id and data_file_id).
+    """
     table = reflect(engine, table_name)
     df = df.dropna(how="all")
     problems = validate(table, df)
     if problems:
         raise ValidationError("\n".join(problems))
 
-    # executemany needs identical keys per batch -> group by key set
-    groups: dict[tuple, list[dict]] = defaultdict(list)
-    for rec in _records(table, df):
-        groups[tuple(sorted(rec))].append(rec)
+    # executemany needs identical keys per batch -> batch neighbouring rows with the same
+    # key set, which keeps the submission order
+    batches = [list(recs) for _, recs in groupby(_records(table, df), key=lambda r: sorted(r))]
 
-    first_col = next(iter(table.c))
+    identities = [c for c in table.c if c.identity is not None]
     inserted = 0
+    created: list[dict] = []
     with engine.begin() as conn:
-        for recs in groups.values():
+        for recs in batches:
             stmt = pg_insert(table)
             if on_conflict == "skip":
                 stmt = stmt.on_conflict_do_nothing()
-            inserted += len(conn.execute(stmt.returning(first_col), recs).all())
+            if identities:
+                stmt = stmt.returning(*identities, sort_by_parameter_order=True)
+            else:
+                stmt = stmt.returning(next(iter(table.c)))
+            rows = conn.execute(stmt, recs).mappings().all()
+            inserted += len(rows)
+            if identities:
+                created += [dict(row) for row in rows]
         conn.execute(
             sa.text("INSERT INTO audit.write_log (actor, method, table_name, n_rows, details) "
                     "VALUES (:a, :m, :t, :n, CAST(:d AS jsonb))"),
             {"a": actor, "m": method, "t": table_name, "n": inserted,
              "d": json.dumps({"submitted": len(df), "on_conflict": on_conflict})},
         )
+    if new_ids is not None:
+        new_ids.extend(created)
     return inserted

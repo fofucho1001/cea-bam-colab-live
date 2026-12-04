@@ -10,8 +10,11 @@ Authentication follows AUTH_MODE, like the write page:
 
 Endpoints
   GET  /api/health                              no login
-  POST /api/cv-files?filename=run1.csv          body: the two-column (V, A) file
-  POST /api/tables/{table}?on_conflict=skip     body: CSV (text/csv) or a JSON list of rows
+  POST /api/cv-files?data_file_id=3&filename=run1.csv
+                                                body: the two-column (V, A) file of an
+                                                existing measurement
+  POST /api/tables/{table}?on_conflict=skip     body: CSV (text/csv) or a JSON list of rows;
+                                                answers with the new IDs
 """
 from __future__ import annotations
 
@@ -179,9 +182,9 @@ def health():
 
 
 @router.post("/cv-files")
-async def upload_cv_file(request: Request, filename: str, allow_repeat: bool = False,
-                         actor: str = Depends(current_admin)):
-    """Store a two-column (V, A) file under a new data_file_id."""
+async def upload_cv_file(request: Request, data_file_id: int, filename: str,
+                         allow_repeat: bool = False, actor: str = Depends(current_admin)):
+    """Store a two-column (V, A) file as the points of an existing measurement."""
     name = os.path.basename(filename.replace("\\", "/"))[:255]
     if not name:
         raise HTTPException(400, "filename is required.")
@@ -192,8 +195,9 @@ async def upload_cv_file(request: Request, filename: str, allow_repeat: bool = F
         if not allow_repeat and name_was_uploaded(engine(), name):
             raise HTTPException(409, f"A file named {name!r} was uploaded before "
                                      "(send allow_repeat=true to upload it again).")
-        file_id = insert_cv_file(engine(), points, actor=actor, filename=name, method="api")
-        return {"data_file_id": file_id, "n_points": len(points), "filename": name}
+        insert_cv_file(engine(), points, data_file_id=data_file_id, actor=actor,
+                       filename=name, method="api")
+        return {"data_file_id": data_file_id, "n_points": len(points), "filename": name}
 
     return await run_in_threadpool(work)
 
@@ -220,9 +224,11 @@ async def insert_rows(table: str, request: Request, on_conflict: Literal["error"
                 raise ValueError("Content-Type must be text/csv or application/json")
         except (ValueError, pd.errors.ParserError, pd.errors.EmptyDataError) as e:
             raise HTTPException(400, f"Cannot read the body: {e}") from e
+        ids: list[dict] = []
         n = insert_dataframe(engine(), table, df, actor=actor, method="api",
-                             on_conflict=on_conflict)
-        return {"table": table, "inserted": n, "submitted": len(df.dropna(how='all'))}
+                             on_conflict=on_conflict, new_ids=ids)
+        return {"table": table, "inserted": n, "submitted": len(df.dropna(how='all')),
+                "ids": ids}
 
     return await run_in_threadpool(work)
 
