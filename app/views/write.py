@@ -4,16 +4,13 @@ from __future__ import annotations
 import io
 
 import pandas as pd
-import plotly.express as px
 import sqlalchemy as sa
 import streamlit as st
 
 from lib.auth import require_admin
-from lib.cv_upload import (data_files_without_points, insert_cv_file, name_was_uploaded,
-                           parse_cv_file)
 from lib.db import column_kind, has_default, is_required, list_relations, make_engine, reflect
 from lib.ingest import ValidationError, insert_dataframe, read_csv_bytes, validate
-from lib.templates import CV_EXAMPLE, CV_TEMPLATE, column_guide, csv_template, xlsx_template
+from lib.templates import column_guide, csv_template, xlsx_template
 
 st.title("Add data")
 actor = require_admin()          # everything below is only reached by admins
@@ -62,68 +59,6 @@ def do_insert(name, df, method, on_conflict):
                    + (f"; skipped {skipped} duplicate(s)." if skipped else "."))
 
 
-def cv_file_upload():
-    st.write("First create the measurement (table `measurements`, leave `data_file_id` empty). "
-             "Then upload its file with two columns, **potential (V)** and **current (A)**, in "
-             "the order measured. `point_index` is filled in automatically.")
-    st.download_button("Download CV template (CSV)", CV_TEMPLATE, "cv_template.csv", "text/csv",
-                       icon=":material/download:", on_click="ignore", key="tpl_cv")
-    with st.expander("What the file should look like"):
-        st.code(CV_EXAMPLE, language=None)
-        st.caption("Potential in V, then current in A, one point per line. The header line is "
-                   "optional. Comma, semicolon, tab or spaces can separate the two columns.")
-    f = st.file_uploader("CV file", type=["csv", "txt", "dat", "tsv"], key="cv_file")
-    if not f:
-        return
-    done = st.session_state.setdefault("cv_done", {})  # blocks inserting one upload twice
-    if f.file_id in done:
-        st.success(done[f.file_id])
-        return
-    raw = f.getvalue()
-    try:
-        points = parse_cv_file(raw)
-    except ValidationError as e:
-        st.error(f"The file cannot be imported:\n\n{e}")
-        return
-
-    st.write(f"Preview: **{len(points):,}** points, {points.x.min():g} to {points.x.max():g} V")
-    fig = px.line(points, x="x", y="y", hover_data=["point_index"],
-                  labels={"x": "Potential (V)", "y": "Current (A)"})
-    fig.update_yaxes(exponentformat="SI")
-    st.plotly_chart(fig, use_container_width=True)
-    st.dataframe(points.head(10), hide_index=True)
-
-    if name_was_uploaded(engine(), f.name):
-        st.warning(f"A file named `{f.name}` was uploaded before. "
-                   "Check that you are not uploading it twice.")
-
-    waiting = {m["data_file_id"]: m for m in data_files_without_points(engine())}
-    if not waiting:
-        st.info("Every measurement already has its points. Create the measurement first.")
-        return
-
-    def describe(i):
-        m = waiting[i]
-        return (f"data_file_id {i} — measurement {m['measurement_id']}, {m['sample_name']}, "
-                f"{m['experiment_date']}, {m['scan_rate_mv_s']:g} mV/s")
-
-    file_id = st.selectbox("Measurement this file belongs to", list(waiting), index=None,
-                           format_func=describe, key="cv_target")
-
-    if st.button("Insert CV file", type="primary", disabled=file_id is None):
-        try:
-            insert_cv_file(engine(), points, data_file_id=file_id, actor=actor, filename=f.name)
-        except ValidationError as e:
-            st.error(f"Nothing was inserted:\n\n{e}")
-        except sa.exc.DBAPIError as e:
-            st.error(f"The database rejected the data; nothing was inserted.\n\n`{e.orig}`")
-        else:
-            st.cache_data.clear()
-            done[f.file_id] = (f"Inserted {len(points):,} points from `{f.name}` into "
-                               f"**data_file_id {file_id}**.")
-            st.rerun()
-
-
 tables = [r for r in list_relations(engine(), include_views=False)]
 with st.sidebar:
     name = st.selectbox("Target table", [r.name for r in tables])
@@ -131,11 +66,8 @@ t = reflect(engine(), name)
 req = [c.name for c in t.c if is_required(c)]
 st.caption(f"Table `{name}` — required columns: {', '.join(f'`{c}`' for c in req) or 'none'}")
 
-tab_manual, tab_upload, tab_cv, tab_script, tab_log = st.tabs(
-    ["Manual entry", "Upload file", "CV file (V, A)", "Python script", "Activity log"])
-
-with tab_cv:
-    cv_file_upload()
+tab_manual, tab_upload, tab_script, tab_log = st.tabs(
+    ["Manual entry", "Upload file", "Python script", "Activity log"])
 
 with tab_manual:
     st.write("Type or paste rows (Ctrl+V from a spreadsheet works). Add rows with **+**.")

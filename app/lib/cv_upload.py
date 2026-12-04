@@ -76,18 +76,6 @@ def name_was_uploaded(engine: Engine, filename: str) -> bool:
         return conn.execute(query, {"f": filename}).first() is not None
 
 
-def data_files_without_points(engine: Engine) -> list[dict]:
-    """Measurements that are still waiting for their CV file, newest first."""
-    query = sa.text(
-        "SELECT m.data_file_id, m.measurement_id, s.sample_name, m.experiment_date, "
-        "       m.scan_rate_mv_s "
-        "FROM measurements m JOIN samples s USING (sample_id) "
-        "WHERE NOT EXISTS (SELECT 1 FROM cv_points p WHERE p.data_file_id = m.data_file_id) "
-        "ORDER BY m.data_file_id DESC LIMIT 1000")
-    with engine.connect() as conn:
-        return [dict(row) for row in conn.execute(query).mappings()]
-
-
 def insert_cv_file(engine: Engine, points: pd.DataFrame, *, data_file_id: int, actor: str,
                    filename: str, method: str = "upload") -> int:
     """Insert the points of an existing measurement's data file, in ONE transaction."""

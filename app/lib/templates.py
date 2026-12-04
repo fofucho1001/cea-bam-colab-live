@@ -11,9 +11,6 @@ import sqlalchemy as sa
 
 from lib.db import column_kind, has_default, is_required
 
-CV_TEMPLATE = "V,A\n"
-CV_EXAMPLE = "V,A\n-0.200,1.52e-06\n-0.190,1.61e-06\n-0.180,1.70e-06\n"
-
 _FORMATS = {"integer": "whole number", "number": "number, decimal point", "date": "YYYY-MM-DD",
             "datetime": "YYYY-MM-DD HH:MM:SS", "boolean": "true / false", "text": "text"}
 
