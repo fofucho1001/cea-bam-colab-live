@@ -13,6 +13,7 @@ from lib.cv_upload import (data_files_without_points, insert_cv_file, name_was_u
                            parse_cv_file)
 from lib.db import column_kind, has_default, is_required, list_relations, make_engine, reflect
 from lib.ingest import ValidationError, insert_dataframe, read_csv_bytes, validate
+from lib.templates import CV_EXAMPLE, CV_TEMPLATE, column_guide, csv_template, xlsx_template
 
 st.title("Add data")
 actor = require_admin()          # everything below is only reached by admins
@@ -65,6 +66,12 @@ def cv_file_upload():
     st.write("First create the measurement (table `measurements`, leave `data_file_id` empty). "
              "Then upload its file with two columns, **potential (V)** and **current (A)**, in "
              "the order measured. `point_index` is filled in automatically.")
+    st.download_button("Download CV template (CSV)", CV_TEMPLATE, "cv_template.csv", "text/csv",
+                       icon=":material/download:", on_click="ignore", key="tpl_cv")
+    with st.expander("What the file should look like"):
+        st.code(CV_EXAMPLE, language=None)
+        st.caption("Potential in V, then current in A, one point per line. The header line is "
+                   "optional. Comma, semicolon, tab or spaces can separate the two columns.")
     f = st.file_uploader("CV file", type=["csv", "txt", "dat", "tsv"], key="cv_file")
     if not f:
         return
@@ -140,6 +147,18 @@ with tab_manual:
         do_insert(name, edited, "form", "skip" if skip else "error")
 
 with tab_upload:
+    st.write(f"Download a template for `{name}`, add one line per record under the column "
+             "names, and upload it.")
+    left, right = st.columns(2)
+    left.download_button("Download CSV template", csv_template(t), f"{name}_template.csv",
+                         "text/csv", icon=":material/download:", on_click="ignore",
+                         key="tpl_csv", use_container_width=True)
+    right.download_button(
+        "Download Excel template", xlsx_template(t), f"{name}_template.xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        icon=":material/download:", on_click="ignore", key="tpl_xlsx", use_container_width=True)
+    with st.expander("Columns in this template"):
+        st.dataframe(column_guide(t), hide_index=True, use_container_width=True)
     f = st.file_uploader("CSV, Excel or JSON file whose column names match the table",
                          type=["csv", "xlsx", "json"])
     if f:
