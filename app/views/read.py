@@ -119,14 +119,17 @@ def plot_tab(df: pd.DataFrame):
     numeric = df.select_dtypes("number").columns.tolist()
     others = [c for c in df.columns if c not in numeric]
     c1, c2, c3, c4, c5 = st.columns(5)
-    kind = c1.selectbox("Chart", ["Line", "Scatter", "Bar", "Histogram", "Box"])
-    x = c2.selectbox("X axis", df.columns, index=0)
+    kind = c1.selectbox("Chart", ["Scatter", "Line", "Bar", "Histogram", "Box"])
+    x_index = df.columns.get_loc("x") if "x" in df.columns else 0
+    x = c2.selectbox("X axis", df.columns, index=x_index)
     if kind == "Histogram":
         y = None
     else:
-        y = c3.multiselect("Y axis", numeric, default=numeric[-1:] if numeric else [])
+        y_default = ["y"] if "y" in numeric else (numeric[-1:] if numeric else [])
+        y = c3.multiselect("Y axis", numeric, default=y_default)
     groupable = [c for c in others if c != x and 1 < df[c].nunique() <= 20]
-    color_opts = [None] + others
+    low_card_numeric = [c for c in numeric if c != x and df[c].nunique() <= 20]
+    color_opts = [None] + others + low_card_numeric
     color = c4.selectbox("Colour by", color_opts,
                          index=color_opts.index(groupable[0]) if groupable else 0)
     # skip columns that are 1:1 with the colour column (e.g. station vs station_name)
@@ -141,6 +144,8 @@ def plot_tab(df: pd.DataFrame):
         st.warning("With several Y columns, 'Colour by' is ignored.")
         color = None
     data = df.sort_values(x)
+    if color and color in numeric:
+        data = data.assign(**{color: data[color].astype(str)})
     fn = {"Line": px.line, "Scatter": px.scatter, "Bar": px.bar,
           "Histogram": px.histogram, "Box": px.box}[kind]
     kwargs = dict(x=x, color=color) if kind == "Histogram" else dict(x=x, y=y, color=color)
