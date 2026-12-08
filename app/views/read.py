@@ -10,7 +10,7 @@ import sqlalchemy as sa
 import streamlit as st
 
 from lib.custom_functions import FUNCTIONS
-from lib.db import column_kind, list_relations, make_engine, reflect
+from lib.db import column_kind, list_relations, make_engine, reflect, sort_columns
 
 ROW_LIMIT = int(os.environ.get("READ_ROW_LIMIT", 50000))
 
@@ -64,8 +64,8 @@ def query(name: str, filters: tuple, limit: int) -> tuple[pd.DataFrame, int]:
     t, conds = table(name), where_clauses(name, filters)
     with engine().connect() as conn:
         total = conn.execute(sa.select(sa.func.count()).select_from(t).where(*conds)).scalar_one()
-        # ordered by primary key (views have none), so e.g. CV points keep their order
-        rows = sa.select(t).where(*conds).order_by(*t.primary_key.columns).limit(limit)
+        # ordered by primary key (or VIEW_SORT_KEYS for views), so CV points keep their order
+        rows = sa.select(t).where(*conds).order_by(*sort_columns(t)).limit(limit)
         df = pd.read_sql(rows, conn)
     return df, total
 

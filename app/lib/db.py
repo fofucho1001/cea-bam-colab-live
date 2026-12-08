@@ -39,11 +39,25 @@ def list_relations(engine: Engine, include_views: bool = True) -> list[Relation]
     if include_views:
         rels += [Relation(v, "view", insp.get_table_comment(v, schema=SCHEMA).get("text"))
                  for v in insp.get_view_names(schema=SCHEMA)]
-    return sorted(rels, key=lambda r: (r.kind, r.name))
+    return sorted(rels, key=lambda r: (r.kind != "view", r.name))  # views first
 
 
 def reflect(engine: Engine, name: str) -> sa.Table:
     return sa.Table(name, sa.MetaData(), schema=SCHEMA, autoload_with=engine)
+
+
+# Row order of views, which have no primary key (see db/init/03-views.sql).
+# Without an entry here, the rows of a view come back in no particular order.
+VIEW_SORT_KEYS: dict[str, tuple[str, ...]] = {
+    "cv_data": ("data_file_id", "point_index"),
+}
+
+
+def sort_columns(table: sa.Table) -> list[sa.Column]:
+    """Primary key of a table, or the sort key of a view from VIEW_SORT_KEYS."""
+    if len(table.primary_key.columns):
+        return list(table.primary_key.columns)
+    return [table.c[c] for c in VIEW_SORT_KEYS.get(table.name, ()) if c in table.c]
 
 
 Kind = Literal["integer", "number", "datetime", "date", "boolean", "text"]

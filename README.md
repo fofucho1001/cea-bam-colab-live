@@ -20,6 +20,7 @@ docker-compose.yml        4 services: db, app, api, proxy
 .env.example              all configuration (copy to .env)
 db/init/01-schema.sql     ← YOUR SCHEMA FILE (example included)
 db/init/02-roles.sh       least-privilege roles + audit.write_log
+db/init/03-views.sql      read-only views (cv_data: CV points + sample/measurement info)
 db/init/90-sample-data.sql  demo rows – delete for production
 proxy/Caddyfile           HTTPS + security headers
 app/streamlit_app.py      routing: / → read, /write → write
