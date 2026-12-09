@@ -132,11 +132,16 @@ def plot_tab(df: pd.DataFrame):
     color_opts = [None] + others + low_card_numeric
     color = c4.selectbox("Colour by", color_opts,
                          index=color_opts.index(groupable[0]) if groupable else 0)
-    # skip columns that are 1:1 with the colour column (e.g. station vs station_name)
-    facet_opts = [None] + [c for c in groupable if c != color and
+    # panels: text or numeric columns with 2-20 values (not the axes), skipping columns
+    # that are 1:1 with the colour column (e.g. station vs station_name)
+    panel_cols = groupable + [c for c in low_card_numeric
+                              if c not in (y or []) and df[c].nunique() > 1]
+    facet_opts = [None] + [c for c in panel_cols if c != color and
                            (not color or df.groupby(color)[c].nunique().max() > 1)]
-    # default: split mixed long-format data (e.g. a 'variable' column) into panels
-    facet = c5.selectbox("Panels by", facet_opts, index=1 if len(facet_opts) > 1 else 0)
+    # default: split mixed long-format data (e.g. a 'variable' column) into panels;
+    # numeric columns are offered but never chosen by default
+    default_facet = next((i for i, c in enumerate(facet_opts) if c in groupable), 0)
+    facet = c5.selectbox("Panels by", facet_opts, index=default_facet)
     if kind != "Histogram" and not y:
         st.info("Pick at least one numeric column for the Y axis.")
         return
@@ -159,6 +164,22 @@ def plot_tab(df: pd.DataFrame):
     st.plotly_chart(fig, use_container_width=True)
 
 
+def group_options(df: pd.DataFrame, exclude: set[str]) -> list[str]:
+    """Columns that make sensible groups: 2 to 20 distinct values."""
+    return [c for c in df.columns if c not in exclude and 1 < df[c].nunique() <= 20]
+
+
+def show_result(result, name: str, i: int = 0):
+    """A DataFrame (table + CSV download) or a plotly figure."""
+    if isinstance(result, pd.DataFrame):
+        st.dataframe(result, use_container_width=True, hide_index=True)
+        st.download_button("Download result (CSV)", result.to_csv(index=False).encode(),
+                           f"{name}_result{i or ''}.csv", "text/csv",
+                           icon=":material/download:", key=f"dl_result_{i}")
+    else:
+        st.plotly_chart(result, use_container_width=True, key=f"fig_result_{i}")
+
+
 def functions_tab(df: pd.DataFrame, total: int, name: str):
     if df.empty:
         st.info("No data selected.")
@@ -173,20 +194,31 @@ def functions_tab(df: pd.DataFrame, total: int, name: str):
     if len(df) < total:
         st.warning(f"Only {len(df):,} of {total:,} matching rows are used. "
                    "Increase 'Max rows' or narrow the filters.")
+    kwargs = {}
+    if getattr(func, "grouping", False):  # @register(..., grouping=True)
+        opts = [None] + group_options(df, exclude={"x", "y", "point_index"})
+        c1, c2 = st.columns(2)
+        kwargs["color"] = c1.selectbox("Colour by", opts, key=f"fn_color_{label}")
+        # None stays first in both lists; the colour column is not offered again as panels
+        kwargs["facet"] = c2.selectbox("Panels by", [None] + [o for o in opts[1:]
+                                                              if o != kwargs["color"]],
+                                       key=f"fn_facet_{label}")
+    for arg, text in getattr(func, "toggles", {}).items():  # @register(..., toggles={...})
+        kwargs[arg] = st.toggle(text, key=f"fn_toggle_{label}_{arg}")
     try:
-        result = func(df.copy())
+        result = func(df.copy(), **kwargs)
     except ValueError as e:
         st.error(str(e))
         return
     except Exception as e:  # a faulty function must not break the rest of the page
         st.error(f"'{label}' failed: {type(e).__name__}: {e}")
         return
-    if isinstance(result, pd.DataFrame):
-        st.dataframe(result, use_container_width=True, hide_index=True)
-        st.download_button("Download result (CSV)", result.to_csv(index=False).encode(),
-                           f"{name}_result.csv", "text/csv", icon=":material/download:")
-    else:
-        st.plotly_chart(result, use_container_width=True)
+    # several outputs: {"title": DataFrame or figure, ...}, shown in order
+    items = result.items() if isinstance(result, dict) else [(None, result)]
+    for i, (title, item) in enumerate(items):
+        if title:
+            st.subheader(title)
+        show_result(item, name, i)
 
 
 # ---------------------------------------------------------------- page
