@@ -22,7 +22,8 @@ SELECT s.sample_name,
        p.point_index,
        p.x,
        p.y,
-       p.cycle_number
+       p.cycle_number,
+       m.created_at
 FROM cv_points    AS p
 JOIN measurements AS m ON m.data_file_id = p.data_file_id
 JOIN samples      AS s ON s.sample_id    = m.sample_id;
@@ -35,6 +36,7 @@ COMMENT ON COLUMN cv_data.point_index  IS 'Acquisition order of the point within
 COMMENT ON COLUMN cv_data.x            IS 'Applied potential in V';
 COMMENT ON COLUMN cv_data.y            IS 'Current in A';
 COMMENT ON COLUMN cv_data.cycle_number IS 'Cycle number of CV measurement';
+COMMENT ON COLUMN cv_data.created_at   IS 'Created at of the measurement';
 
 -- Default privileges (02-roles.sh) already cover views created by the owner; the explicit
 -- grants make this file correct when run as a migration by another role, too.

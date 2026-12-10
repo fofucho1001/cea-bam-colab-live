@@ -52,10 +52,14 @@ def where_clauses(name: str, filters: tuple) -> list:
         c = t.c[col]
         if op == "between":
             out.append(c.between(*val))
+        elif op == "ranges":  # several intervals: a row matches if it is in any of them
+            out.append(sa.or_(*(c.between(lo, hi) for lo, hi in val)))
         elif op == "in":
             out.append(c.in_(val))
         elif op == "contains":
             out.append(sa.cast(c, sa.Text).ilike(f"%{val}%"))
+        elif op == "contains_any":  # several search texts: a row matches if it has any of them
+            out.append(sa.or_(*(sa.cast(c, sa.Text).ilike(f"%{v}%") for v in val)))
     return out
 
 
@@ -68,6 +72,44 @@ def query(name: str, filters: tuple, limit: int) -> tuple[pd.DataFrame, int]:
         rows = sa.select(t).where(*conds).order_by(*sort_columns(t)).limit(limit)
         df = pd.read_sql(rows, conn)
     return df, total
+
+
+def multi_rows(col: str, key: str, what: str, draw) -> list:
+    """Several filter rows for one column, with buttons to add and remove rows.
+    draw(label, row_key, container) shows one row's widgets and returns its value, or None
+    while the row is incomplete. Returns the values of the complete rows."""
+    rows = st.session_state.setdefault(f"{key}_rows", [0])  # ids of the rows shown
+
+    def add():
+        rows.append(max(rows) + 1)
+
+    def remove(rid):
+        rows.remove(rid)
+
+    values = []
+    for rid in rows:
+        c1, c2 = st.columns([20, 1], vertical_alignment="bottom")
+        # row 0 keeps the old widget key, so an existing selection survives; the label is
+        # fixed per row, since a changed label would reset the row when one above is removed
+        label = col if rid == 0 else f"{col} (another {what})"
+        value = draw(label, key if rid == 0 else f"{key}_{rid}", c1)
+        if value is not None:
+            values.append(value)
+        if len(rows) > 1:
+            c2.button("", icon=":material/close:", key=f"{key}_del_{rid}",
+                      help=f"Remove this {what}", on_click=remove, args=(rid,))
+    st.button(f"Add {col} {what}", icon=":material/add:", key=f"{key}_add", on_click=add,
+              type="tertiary")
+    return values
+
+
+def add_ranges(filters: list, col: str, ranges: list):
+    """One range keeps the plain 'between' filter; several are combined with OR.
+    Sorted and de-duplicated, so the same set of ranges hits the query cache."""
+    if len(ranges) == 1:
+        filters.append((col, "between", ranges[0]))
+    elif ranges:
+        filters.append((col, "ranges", tuple(sorted(set(ranges)))))
 
 
 def filter_widgets(name: str) -> tuple:
@@ -83,32 +125,56 @@ def filter_widgets(name: str) -> tuple:
                 st.caption(f"`{col}`: single value, no filter needed")
                 continue
             cast = int if kind == "integer" else float
-            sel = st.slider(col, cast(lo), cast(hi), (cast(lo), cast(hi)), key=key)
-            filters.append((col, "between", sel))
+            lo, hi = cast(lo), cast(hi)
+            add_ranges(filters, col, multi_rows(
+                col, key, "range",
+                lambda label, k, box: box.slider(label, lo, hi, (lo, hi), key=k)))
         elif kind in ("datetime", "date"):
             lo, hi = col_range(name, col)
             if lo is None:
                 continue
             d0, d1 = (v.date() if isinstance(v, dt.datetime) else v for v in (lo, hi))
-            sel = st.date_input(col, (d0, d1), min_value=d0, max_value=d1, key=key)
-            if isinstance(sel, (tuple, list)) and len(sel) == 2:
-                if kind == "date":
-                    filters.append((col, "between", tuple(sel)))
-                    continue
-                tz = getattr(lo, "tzinfo", None)
-                start = dt.datetime.combine(sel[0], dt.time.min, tzinfo=tz)
-                end = dt.datetime.combine(sel[1], dt.time.max, tzinfo=tz)
-                filters.append((col, "between", (start, end)))
+            tz = getattr(lo, "tzinfo", None)
+
+            def date_row(label, k, box):
+                sel = box.date_input(label, (d0, d1), min_value=d0, max_value=d1, key=k)
+                # while only the first day of a range is picked, the row is incomplete
+                return tuple(sel) if isinstance(sel, (tuple, list)) and len(sel) == 2 else None
+
+            def datetime_row(label, k, box):
+                # a date range plus a start time (on the first day) and an end time (on the
+                # last day); the defaults 00:00 and 23:59 cover whole days
+                b1, b2, b3 = box.columns([2, 1, 1])
+                sel = date_row(label, k, b1)
+                t0 = b2.time_input("from time", dt.time.min, step=60, key=f"{k}_t0")
+                t1 = b3.time_input("to time", dt.time(23, 59), step=60, key=f"{k}_t1")
+                if sel is None:
+                    return None
+                start = dt.datetime.combine(sel[0], t0.replace(second=0, microsecond=0),
+                                            tzinfo=tz)
+                # the end minute is included in full, e.g. "to 14:30" keeps 14:30:59
+                end = dt.datetime.combine(sel[1], t1.replace(second=59, microsecond=999999),
+                                          tzinfo=tz)
+                if start > end:
+                    box.warning("The start is after the end, so this range matches no rows.")
+                return start, end
+
+            add_ranges(filters, col, multi_rows(
+                col, key, "range", date_row if kind == "date" else datetime_row))
         else:
             vals = distinct_values(name, col)
-            if vals is not None:
+            if vals is not None:  # few distinct values: pick any number of them
                 sel = st.multiselect(col, vals, key=key)
                 if sel:
                     filters.append((col, "in", tuple(sel)))
-            else:
-                txt = st.text_input(f"{col} contains", key=key)
-                if txt:
-                    filters.append((col, "contains", txt))
+            else:  # free text: several search texts, a row matches if it contains any
+                texts = multi_rows(col, key, "search text",
+                                   lambda label, k, box: box.text_input(
+                                       f"{label} contains", key=k) or None)
+                if len(texts) == 1:
+                    filters.append((col, "contains", texts[0]))
+                elif texts:
+                    filters.append((col, "contains_any", tuple(sorted(set(texts)))))
     return tuple(filters)
 
 
@@ -155,7 +221,9 @@ def plot_tab(df: pd.DataFrame):
           "Histogram": px.histogram, "Box": px.box}[kind]
     kwargs = dict(x=x, color=color) if kind == "Histogram" else dict(x=x, y=y, color=color)
     if facet:
-        kwargs |= dict(facet_row=facet, facet_row_spacing=0.06)
+        # Plotly needs spacing <= 1/(rows - 1): shrink the gap when there are many panels
+        n = data[facet].nunique()
+        kwargs |= dict(facet_row=facet, facet_row_spacing=min(0.06, 0.5 / max(n - 1, 1)))
     fig = fn(data, **kwargs)
     if facet:
         fig.update_yaxes(matches=None)  # independent scales per panel
